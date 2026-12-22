@@ -3,38 +3,16 @@ name: Release Docker deployment
 on:
   workflow_call:
     inputs:
-      project-name:
-        required: true
-        type: string
-      registry-host:
-        required: true
-        type: string
-      deployment-repository:
-        required: true
-        type: string
-      deployment-source-root:
+      config:
+        description: Inline JSON release configuration (mutually exclusive with config-file)
         required: false
         type: string
-        default: deploy
-      deployment-target-root:
+        default: ""
+      config-file:
+        description: Relative path to a JSON release configuration file in the caller repository (mutually exclusive with config)
         required: false
         type: string
-        default: projects
-      compose-file:
-        required: false
-        type: string
-        default: docker-compose.yml
-      images:
-        required: true
-        type: string
-      global-build-args-json:
-        required: false
-        type: string
-        default: '{}'
-      environments:
-        required: false
-        type: string
-        default: '{"dev":{"url":"","enabled":true},"staging":{"url":"","enabled":true},"prod":{"url":"","enabled":true}}'
+        default: ""
     secrets:
       REGISTRY_USERNAME:
         required: true
@@ -51,219 +29,211 @@ permissions:
   contents: read
 
 jobs:
-  resolve_inputs:
+  validate_plan:
     runs-on: ubuntu-latest
     outputs:
-      project_name: ${{ steps.resolve.outputs.project_name }}
-      registry_host: ${{ steps.resolve.outputs.registry_host }}
-      deployment_repository: ${{ steps.resolve.outputs.deployment_repository }}
-      deployment_source_root: ${{ steps.resolve.outputs.deployment_source_root }}
-      deployment_target_root: ${{ steps.resolve.outputs.deployment_target_root }}
-      compose_file: ${{ steps.resolve.outputs.compose_file }}
-      images: ${{ steps.resolve.outputs.images }}
-      global_build_args_json: ${{ steps.resolve.outputs.global_build_args_json }}
-      image_repositories_json: ${{ steps.resolve.outputs.image_repositories_json }}
-      environment_dev_url: ${{ steps.resolve.outputs.environment_dev_url }}
-      environment_dev_enabled: ${{ steps.resolve.outputs.environment_dev_enabled }}
-      environment_staging_url: ${{ steps.resolve.outputs.environment_staging_url }}
-      environment_staging_enabled: ${{ steps.resolve.outputs.environment_staging_enabled }}
-      environment_prod_url: ${{ steps.resolve.outputs.environment_prod_url }}
-      environment_prod_enabled: ${{ steps.resolve.outputs.environment_prod_enabled }}
+      project_name: ${{ steps.plan.outputs.project_name }}
+      registry_host: ${{ steps.plan.outputs.registry_host }}
+      deployment_repository: ${{ steps.plan.outputs.deployment_repository }}
+      deployment_source_root: ${{ steps.plan.outputs.deployment_source_root }}
+      deployment_target_root: ${{ steps.plan.outputs.deployment_target_root }}
+      compose_file: ${{ steps.plan.outputs.compose_file }}
+      text_extensions: ${{ steps.plan.outputs.text_extensions }}
+      source_repository: ${{ steps.plan.outputs.source_repository }}
+      source_ref: ${{ steps.plan.outputs.source_ref }}
+      commit_sha: ${{ steps.plan.outputs.commit_sha }}
+      image_version: ${{ steps.plan.outputs.image_version }}
+      image_repositories_json: ${{ steps.plan.outputs.image_repositories_json }}
+      build_matrix_json: ${{ steps.plan.outputs.build_matrix_json }}
+      run_build: ${{ steps.plan.outputs.run_build }}
+      run_promote: ${{ steps.plan.outputs.run_promote }}
+      run_dev_deployments: ${{ steps.plan.outputs.run_dev_deployments }}
+      dev_deployments_json: ${{ steps.plan.outputs.dev_deployments_json }}
+      dev_deployments_matrix_json: ${{ steps.plan.outputs.dev_deployments_matrix_json }}
+      run_staging: ${{ steps.plan.outputs.run_staging }}
+      staging_url: ${{ steps.plan.outputs.staging_url }}
+      staging_source_dir: ${{ steps.plan.outputs.staging_source_dir }}
+      run_prod: ${{ steps.plan.outputs.run_prod }}
+      prod_url: ${{ steps.plan.outputs.prod_url }}
+      prod_source_dir: ${{ steps.plan.outputs.prod_source_dir }}
     steps:
-      - name: Resolve input values
-        id: resolve
+      - name: Check config input arguments
         env:
-          INPUT_PROJECT_NAME: ${{ inputs.project-name }}
-          INPUT_REGISTRY_HOST: ${{ inputs.registry-host }}
-          INPUT_DEPLOYMENT_REPOSITORY: ${{ inputs.deployment-repository }}
-          INPUT_DEPLOYMENT_SOURCE_ROOT: ${{ inputs.deployment-source-root }}
-          INPUT_DEPLOYMENT_TARGET_ROOT: ${{ inputs.deployment-target-root }}
-          INPUT_COMPOSE_FILE: ${{ inputs.compose-file }}
-          INPUT_IMAGES: ${{ inputs.images }}
-          INPUT_GLOBAL_BUILD_ARGS_JSON: ${{ inputs.global-build-args-json }}
-          INPUT_ENVIRONMENTS: ${{ inputs.environments }}
-          REPOSITORY: ${{ github.repository }}
+          INPUT_CONFIG: ${{ inputs.config }}
+          INPUT_CONFIG_FILE: ${{ inputs.config-file }}
         run: |
           set -euo pipefail
+          has_config="$(printf '%s' "$INPUT_CONFIG" | tr -d '[:space:]')"
+          has_file="$(printf '%s' "$INPUT_CONFIG_FILE" | tr -d '[:space:]')"
 
-          project_name="${INPUT_PROJECT_NAME:-${PROJECT_NAME:-}}"
-          registry_host="${INPUT_REGISTRY_HOST:-${REGISTRY_HOST:-}}"
-          deployment_repository="${INPUT_DEPLOYMENT_REPOSITORY:-${DEPLOYMENT_REPOSITORY:-}}"
-          deployment_source_root="${INPUT_DEPLOYMENT_SOURCE_ROOT:-deploy}"
-          deployment_target_root="${INPUT_DEPLOYMENT_TARGET_ROOT:-projects}"
-          compose_file="${INPUT_COMPOSE_FILE:-docker-compose.yml}"
-          images="$(printf '%s' "${INPUT_IMAGES:-${IMAGES:-}}" | tr -d '\r\n')"
-          global_build_args_json="$(printf '%s' "${INPUT_GLOBAL_BUILD_ARGS_JSON}" | tr -d '\r\n')"
-          environments="$(printf '%s' "${INPUT_ENVIRONMENTS}" | tr -d '\r\n')"
-
-          test -n "$project_name"
-          test -n "$registry_host"
-          test -n "$deployment_repository"
-          test -n "$images"
-          if [[ "$registry_host" == http://* || "$registry_host" == https://* ]]; then
-            echo "registry-host must not include protocol (http:// or https://)" >&2
+          if [[ -n "$has_config" && -n "$has_file" ]]; then
+            echo "Provide either 'config' or 'config-file', not both." >&2
+            exit 1
+          fi
+          if [[ -z "$has_config" && -z "$has_file" ]]; then
+            echo "Either 'config' or 'config-file' must be provided." >&2
+            exit 1
+          fi
+          if [[ -n "$has_file" && ( "$INPUT_CONFIG_FILE" == /* || "$INPUT_CONFIG_FILE" == *".."* ) ]]; then
+            echo "Invalid config-file path: $INPUT_CONFIG_FILE" >&2
             exit 1
           fi
 
-          if ! jq -e 'type == "array"' >/dev/null <<<"$images"; then
-            echo "images must be a JSON array" >&2
-            exit 1
-          fi
-          if ! jq -e 'type == "object"' >/dev/null <<<"$environments"; then
-            echo "environments must be a JSON object" >&2
-            exit 1
-          fi
+      - name: Checkout workflow repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rafaelurben/cloud-deployments
+          path: workflow-repo
 
-          env_dev=$(jq -e -c '.dev // {}' <<<"$environments")
-          env_staging=$(jq -e -c '.staging // {}' <<<"$environments")
-          env_prod=$(jq -e -c '.prod // {}' <<<"$environments")
+      - name: Checkout config file from caller repository
+        if: ${{ inputs.config == '' && inputs.config-file != '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+          path: source-repo
+          sparse-checkout: ${{ inputs.config-file }}
+          sparse-checkout-cone-mode: false
 
-          env_dev_enabled=$(jq -r '
-            if .enabled == null then true
-            elif (.enabled | type) == "boolean" then .enabled
-            else error("environments.dev.enabled must be a boolean")
-            end
-          ' <<<"$env_dev")
-          env_staging_enabled=$(jq -r '
-            if .enabled == null then true
-            elif (.enabled | type) == "boolean" then .enabled
-            else error("environments.staging.enabled must be a boolean")
-            end
-          ' <<<"$env_staging")
-          env_prod_enabled=$(jq -r '
-            if .enabled == null then true
-            elif (.enabled | type) == "boolean" then .enabled
-            else error("environments.prod.enabled must be a boolean")
-            end
-          ' <<<"$env_prod")
+      - name: Install schema validation dependencies
+        run: pip3 install --disable-pip-version-check jsonschema
 
-          env_dev_url=$(jq -e -r '
-            .url // ""
-            | if type == "string" then . else error("environments.dev.url must be a string") end
-          ' <<<"$env_dev")
-          env_staging_url=$(jq -e -r '
-            .url // ""
-            | if type == "string" then . else error("environments.staging.url must be a string") end
-          ' <<<"$env_staging")
-          env_prod_url=$(jq -e -r '
-            .url // ""
-            | if type == "string" then . else error("environments.prod.url must be a string") end
-          ' <<<"$env_prod")
-
-          owner="${REPOSITORY%%/*}"
-          repo="${REPOSITORY##*/}"
-          owner="$(echo "$owner" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g')"
-          repo="$(echo "$repo" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g')"
-          image_repositories_json="$(jq -c --arg registry "$registry_host" --arg owner "$owner" --arg repo "$repo" '
-            map(
-              .suffix = (.suffix // "")
-              | if (.suffix|test("^(-[a-z0-9]+([._-][a-z0-9]+)*)?$")|not) then
-                  error("Invalid suffix: \(.suffix)")
-                else . end
-              | ($registry + "/" + $owner + "/" + $repo + .suffix)
-            )
-          ' <<<"$images")"
-
-          {
-            echo "project_name=$project_name"
-            echo "registry_host=$registry_host"
-            echo "deployment_repository=$deployment_repository"
-            echo "deployment_source_root=$deployment_source_root"
-            echo "deployment_target_root=$deployment_target_root"
-            echo "compose_file=$compose_file"
-            echo "images=$images"
-            echo "global_build_args_json=$global_build_args_json"
-            echo "image_repositories_json=$image_repositories_json"
-            echo "environment_dev_url=$env_dev_url"
-            echo "environment_dev_enabled=$env_dev_enabled"
-            echo "environment_staging_url=$env_staging_url"
-            echo "environment_staging_enabled=$env_staging_enabled"
-            echo "environment_prod_url=$env_prod_url"
-            echo "environment_prod_enabled=$env_prod_enabled"
-          } >> "$GITHUB_OUTPUT"
+      - name: Validate config and compute release plan
+        id: plan
+        env:
+          INPUT_CONFIG: ${{ inputs.config }}
+          INPUT_CONFIG_FILE: ${{ inputs.config-file != '' && format('source-repo/{0}', inputs.config-file) || '' }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python3 workflow-repo/pipeline/scripts/validate-and-plan.py \
+            --schema workflow-repo/schemas/release-config.schema.json
 
   build_images:
     needs:
-      - resolve_inputs
-    if: ${{ github.ref_type != 'tag' }}
+      - validate_plan
+    if: ${{ needs.validate_plan.outputs.run_build == 'true' }}
     uses: ./.github/workflows/build-images.yml
     with:
-      registry-host: ${{ needs.resolve_inputs.outputs.registry_host }}
-      images: ${{ needs.resolve_inputs.outputs.images }}
-      commit-sha: ${{ github.sha }}
-      global-build-args-json: ${{ needs.resolve_inputs.outputs.global_build_args_json }}
+      registry-host: ${{ needs.validate_plan.outputs.registry_host }}
+      build-matrix-json: ${{ needs.validate_plan.outputs.build_matrix_json }}
+      source-repository: ${{ needs.validate_plan.outputs.source_repository }}
+      source-ref: ${{ needs.validate_plan.outputs.source_ref }}
+    secrets:
+      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+      REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+
+  promote_release:
+    needs:
+      - validate_plan
+    if: ${{ needs.validate_plan.outputs.run_promote == 'true' }}
+    uses: ./.github/workflows/promote-release.yml
+    with:
+      registry-host: ${{ needs.validate_plan.outputs.registry_host }}
+      image-repositories-json: ${{ needs.validate_plan.outputs.image_repositories_json }}
+      release-version: ${{ needs.validate_plan.outputs.image_version }}
+      commit-sha: ${{ needs.validate_plan.outputs.commit_sha }}
     secrets:
       REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
       REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
 
   deploy_dev:
     needs:
-      - resolve_inputs
+      - validate_plan
       - build_images
-    if: ${{ github.ref_type != 'tag' && needs.build_images.result == 'success' && needs.resolve_inputs.outputs.environment_dev_enabled == 'true' }}
+    if: ${{ needs.validate_plan.outputs.run_dev_deployments == 'true' && needs.build_images.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        env: ${{ fromJson(needs.validate_plan.outputs.dev_deployments_matrix_json) }}
     uses: ./.github/workflows/deploy-environment.yml
     with:
-      project-name: ${{ needs.resolve_inputs.outputs.project_name }}
-      environment: dev
-      image-version: ${{ github.sha }}
-      deployment-repository: ${{ needs.resolve_inputs.outputs.deployment_repository }}
-      deployment-source-root: ${{ needs.resolve_inputs.outputs.deployment_source_root }}
-      deployment-target-root: ${{ needs.resolve_inputs.outputs.deployment_target_root }}
-      compose-file: ${{ needs.resolve_inputs.outputs.compose_file }}
-      expected-images-json: ${{ needs.resolve_inputs.outputs.image_repositories_json }}
-      environment-url: ${{ needs.resolve_inputs.outputs.environment_dev_url }}
+      project-name: ${{ needs.validate_plan.outputs.project_name }}
+      environment: ${{ matrix.env.name }}
+      deployment-source-dir: ${{ matrix.env.source_dir }}
+      image-version: ${{ needs.validate_plan.outputs.image_version }}
+      deployment-repository: ${{ needs.validate_plan.outputs.deployment_repository }}
+      deployment-source-root: ${{ needs.validate_plan.outputs.deployment_source_root }}
+      deployment-target-root: ${{ needs.validate_plan.outputs.deployment_target_root }}
+      compose-file: ${{ needs.validate_plan.outputs.compose_file }}
+      source-repository: ${{ needs.validate_plan.outputs.source_repository }}
+      source-ref: ${{ needs.validate_plan.outputs.source_ref }}
+      expected-images-json: ${{ needs.validate_plan.outputs.image_repositories_json }}
+      environment-url: ${{ matrix.env.url }}
+      text-extensions: ${{ needs.validate_plan.outputs.text_extensions }}
     secrets:
       DEPLOYMENT_TOKEN: ${{ secrets.DEPLOYMENT_TOKEN }}
 
-  promote_release:
-    needs:
-      - resolve_inputs
-    if: ${{ github.ref_type == 'tag' }}
-    uses: ./.github/workflows/promote-release.yml
-    with:
-      registry-host: ${{ needs.resolve_inputs.outputs.registry_host }}
-      images: ${{ needs.resolve_inputs.outputs.images }}
-      release-version: ${{ github.ref_name }}
-      commit-sha: ${{ github.sha }}
-    secrets:
-      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
-      REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
-
   deploy_staging:
     needs:
-      - resolve_inputs
+      - validate_plan
+      - build_images
       - promote_release
-    if: ${{ github.ref_type == 'tag' && needs.resolve_inputs.outputs.environment_staging_enabled == 'true' }}
+    if: >-
+      ${{
+        always()
+        && needs.validate_plan.result == 'success'
+        && needs.validate_plan.outputs.run_staging == 'true'
+        && (
+          (needs.validate_plan.outputs.run_build == 'true' && needs.build_images.result == 'success')
+          || (needs.validate_plan.outputs.run_promote == 'true' && needs.promote_release.result == 'success')
+        )
+      }}
     uses: ./.github/workflows/deploy-environment.yml
     with:
-      project-name: ${{ needs.resolve_inputs.outputs.project_name }}
+      project-name: ${{ needs.validate_plan.outputs.project_name }}
       environment: staging
-      image-version: ${{ github.ref_name }}
-      deployment-repository: ${{ needs.resolve_inputs.outputs.deployment_repository }}
-      deployment-source-root: ${{ needs.resolve_inputs.outputs.deployment_source_root }}
-      deployment-target-root: ${{ needs.resolve_inputs.outputs.deployment_target_root }}
-      compose-file: ${{ needs.resolve_inputs.outputs.compose_file }}
-      expected-images-json: ${{ needs.promote_release.outputs.image-repositories-json }}
-      environment-url: ${{ needs.resolve_inputs.outputs.environment_staging_url }}
+      deployment-source-dir: ${{ needs.validate_plan.outputs.staging_source_dir }}
+      image-version: ${{ needs.validate_plan.outputs.image_version }}
+      deployment-repository: ${{ needs.validate_plan.outputs.deployment_repository }}
+      deployment-source-root: ${{ needs.validate_plan.outputs.deployment_source_root }}
+      deployment-target-root: ${{ needs.validate_plan.outputs.deployment_target_root }}
+      compose-file: ${{ needs.validate_plan.outputs.compose_file }}
+      source-repository: ${{ needs.validate_plan.outputs.source_repository }}
+      source-ref: ${{ needs.validate_plan.outputs.source_ref }}
+      expected-images-json: ${{ needs.validate_plan.outputs.image_repositories_json }}
+      environment-url: ${{ needs.validate_plan.outputs.staging_url }}
+      text-extensions: ${{ needs.validate_plan.outputs.text_extensions }}
     secrets:
       DEPLOYMENT_TOKEN: ${{ secrets.DEPLOYMENT_TOKEN }}
 
   deploy_prod:
     needs:
-      - resolve_inputs
+      - validate_plan
+      - build_images
       - promote_release
       - deploy_staging
-    if: ${{ always() && github.ref_type == 'tag' && needs.promote_release.result == 'success' && needs.resolve_inputs.outputs.environment_prod_enabled == 'true' && (needs.deploy_staging.result == 'success' || needs.deploy_staging.result == 'skipped') }}
+    if: >-
+      ${{
+        always()
+        && needs.validate_plan.result == 'success'
+        && needs.validate_plan.outputs.run_prod == 'true'
+        && (
+          (needs.validate_plan.outputs.run_build == 'true' && needs.build_images.result == 'success')
+          || (needs.validate_plan.outputs.run_promote == 'true' && needs.promote_release.result == 'success')
+        )
+        && (
+          (needs.validate_plan.outputs.run_staging == 'true' && needs.deploy_staging.result == 'success')
+          || (needs.validate_plan.outputs.run_staging == 'false' && needs.deploy_staging.result == 'skipped')
+        )
+      }}
     uses: ./.github/workflows/deploy-environment.yml
     with:
-      project-name: ${{ needs.resolve_inputs.outputs.project_name }}
+      project-name: ${{ needs.validate_plan.outputs.project_name }}
       environment: prod
-      image-version: ${{ github.ref_name }}
-      deployment-repository: ${{ needs.resolve_inputs.outputs.deployment_repository }}
-      deployment-source-root: ${{ needs.resolve_inputs.outputs.deployment_source_root }}
-      deployment-target-root: ${{ needs.resolve_inputs.outputs.deployment_target_root }}
-      compose-file: ${{ needs.resolve_inputs.outputs.compose_file }}
-      expected-images-json: ${{ needs.promote_release.outputs.image-repositories-json }}
-      environment-url: ${{ needs.resolve_inputs.outputs.environment_prod_url }}
+      deployment-source-dir: ${{ needs.validate_plan.outputs.prod_source_dir }}
+      image-version: ${{ needs.validate_plan.outputs.image_version }}
+      deployment-repository: ${{ needs.validate_plan.outputs.deployment_repository }}
+      deployment-source-root: ${{ needs.validate_plan.outputs.deployment_source_root }}
+      deployment-target-root: ${{ needs.validate_plan.outputs.deployment_target_root }}
+      compose-file: ${{ needs.validate_plan.outputs.compose_file }}
+      source-repository: ${{ needs.validate_plan.outputs.source_repository }}
+      source-ref: ${{ needs.validate_plan.outputs.source_ref }}
+      expected-images-json: ${{ needs.validate_plan.outputs.image_repositories_json }}
+      environment-url: ${{ needs.validate_plan.outputs.prod_url }}
+      text-extensions: ${{ needs.validate_plan.outputs.text_extensions }}
     secrets:
       DEPLOYMENT_TOKEN: ${{ secrets.DEPLOYMENT_TOKEN }}

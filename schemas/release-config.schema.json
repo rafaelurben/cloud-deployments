@@ -1,0 +1,387 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/rafaelurben/cloud-deployments/main/schemas/release-config.schema.json",
+  "title": "Cloud Deployments Release Config",
+  "description": "Configuration schema for the rafaelurben/cloud-deployments release workflow.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "images",
+    "environments"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional JSON Schema URI for editor validation and autocompletion."
+    },
+    "project": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9._-]+$",
+      "description": "Project directory name under deployment.target_root. Defaults to the GitHub repository name."
+    },
+    "registry": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-zA-Z0-9.-]+(:[0-9]+)?(/[a-zA-Z0-9._-]+)*$",
+      "default": "registry.cloud.rafaelurben.ch",
+      "description": "Container registry host (without http:// or https:// protocol)."
+    },
+    "deployment": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Deployment repository and rendering settings.",
+      "properties": {
+        "repository": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$",
+          "default": "rafaelurben/cloud-deployments",
+          "description": "Target deployment repository in owner/repo format."
+        },
+        "source_root": {
+          "$ref": "#/$defs/relativePath",
+          "default": "deploy",
+          "description": "Root directory in the application repository containing environment deployment folders."
+        },
+        "target_root": {
+          "$ref": "#/$defs/relativePath",
+          "default": "projects",
+          "description": "Root directory in the deployment repository where rendered environments are published."
+        },
+        "compose_file": {
+          "$ref": "#/$defs/relativePath",
+          "default": "docker-compose.yml",
+          "description": "Compose filename expected inside each rendered environment directory."
+        },
+        "text_extensions": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^\\.[a-zA-Z0-9._-]+$"
+          },
+          "default": [
+            ".yml",
+            ".yaml",
+            ".json",
+            ".toml",
+            ".conf",
+            ".ini",
+            ".env",
+            ".properties",
+            ".sh"
+          ],
+          "description": "File extensions processed for @@IMAGE_VERSION@@ placeholder substitution."
+        }
+      }
+    },
+    "release": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Settings controlling staging and prod releases.",
+      "properties": {
+        "strategy": {
+          "type": "string",
+          "enum": [
+            "promote",
+            "rebuild"
+          ],
+          "default": "promote",
+          "description": "Whether staging/prod tag releases promote an existing SHA image ('promote') or rebuild images directly with the release tag ('rebuild')."
+        },
+        "trigger": {
+          "$ref": "#/$defs/trigger",
+          "default": {
+            "branches": [],
+            "tags": [
+              "v*"
+            ]
+          },
+          "description": "Combined branch/tag trigger patterns for staging (and prod after staging succeeds) or prod directly if staging is disabled."
+        }
+      }
+    },
+    "build_args": {
+      "$ref": "#/$defs/buildArgs",
+      "default": {},
+      "description": "Global Docker build arguments merged into every image. Values support @@IMAGE_VERSION@@, @@COMMIT_SHA@@, and @@REF_NAME@@ placeholders."
+    },
+    "images": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Container images built and published by this application.",
+      "items": {
+        "$ref": "#/$defs/image"
+      }
+    },
+    "environments": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Opt-in environment definitions. Only environments present here (and not explicitly disabled) are deployed.",
+      "properties": {
+        "dev": {
+          "$ref": "#/$defs/devEnvironment",
+          "description": "Primary development environment. Defaults to deploying on the 'main' branch."
+        },
+        "devs": {
+          "type": "object",
+          "description": "Additional development environments keyed by environment name.",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9._-]+$",
+            "not": {
+              "enum": [
+                "dev",
+                "staging",
+                "prod"
+              ]
+            }
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/customDevEnvironment"
+          }
+        },
+        "staging": {
+          "$ref": "#/$defs/releaseEnvironment",
+          "description": "Staging environment deployed when release.trigger matches."
+        },
+        "prod": {
+          "$ref": "#/$defs/releaseEnvironment",
+          "description": "Production environment deployed when release.trigger matches (after staging succeeds if staging is enabled)."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "relativePath": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\r\\n]+$",
+      "not": {
+        "anyOf": [
+          {
+            "pattern": "^/"
+          },
+          {
+            "pattern": "\\.\\."
+          }
+        ]
+      }
+    },
+    "environmentUrl": {
+      "type": "string",
+      "anyOf": [
+        {
+          "const": ""
+        },
+        {
+          "pattern": "^https?://[^\\s]+$"
+        }
+      ]
+    },
+    "buildArgs": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": [
+          "string",
+          "number",
+          "boolean"
+        ]
+      }
+    },
+    "trigger": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "branches": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "default": [],
+          "description": "Branch glob patterns (supports *, **, ?, and leading ! negations)."
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "default": [],
+          "description": "Tag glob patterns (supports *, **, ?, and leading ! negations)."
+        }
+      }
+    },
+    "requiredTrigger": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/trigger"
+        },
+        {
+          "anyOf": [
+            {
+              "required": [
+                "branches"
+              ],
+              "properties": {
+                "branches": {
+                  "minItems": 1
+                }
+              }
+            },
+            {
+              "required": [
+                "tags"
+              ],
+              "properties": {
+                "tags": {
+                  "minItems": 1
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "context": {
+          "$ref": "#/$defs/relativePath",
+          "default": ".",
+          "description": "Docker build context directory relative to the repository root."
+        },
+        "dockerfile": {
+          "$ref": "#/$defs/relativePath",
+          "description": "Dockerfile path relative to the repository root. Defaults to <context>/Dockerfile."
+        },
+        "suffix": {
+          "type": "string",
+          "pattern": "^(-[a-z0-9]+([._-][a-z0-9]+)*)?$",
+          "default": "",
+          "description": "Optional image repository suffix appended to <registry>/<owner>/<repo> (e.g. '-api')."
+        },
+        "target": {
+          "type": "string",
+          "default": "",
+          "description": "Optional Docker multi-stage build target."
+        },
+        "build_args": {
+          "$ref": "#/$defs/buildArgs",
+          "default": {},
+          "description": "Per-image Docker build arguments (overrides top-level build_args). Supports @@IMAGE_VERSION@@, @@COMMIT_SHA@@, and @@REF_NAME@@ placeholders."
+        },
+        "artifact": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name"
+          ],
+          "description": "Optional GitHub Actions artifact downloaded into the build context before building.",
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Artifact name uploaded by a previous job."
+            },
+            "path": {
+              "anyOf": [
+                {
+                  "const": ""
+                },
+                {
+                  "$ref": "#/$defs/relativePath"
+                }
+              ],
+              "default": "",
+              "description": "Subdirectory inside context where the artifact is extracted."
+            }
+          }
+        }
+      }
+    },
+    "devEnvironment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Set to false to temporarily disable deployments to this environment."
+        },
+        "url": {
+          "$ref": "#/$defs/environmentUrl",
+          "default": "",
+          "description": "Optional URL displayed in the GitHub Actions deployment environment."
+        },
+        "source_dir": {
+          "$ref": "#/$defs/relativePath",
+          "default": "dev",
+          "description": "Directory name under deployment.source_root containing this environment's templates."
+        },
+        "trigger": {
+          "$ref": "#/$defs/trigger",
+          "default": {
+            "branches": [
+              "main"
+            ],
+            "tags": []
+          },
+          "description": "Branch/tag patterns that trigger deployment to dev. Defaults to branches: ['main']."
+        }
+      }
+    },
+    "customDevEnvironment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "trigger"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Set to false to temporarily disable deployments to this environment."
+        },
+        "url": {
+          "$ref": "#/$defs/environmentUrl",
+          "default": "",
+          "description": "Optional URL displayed in the GitHub Actions deployment environment."
+        },
+        "source_dir": {
+          "$ref": "#/$defs/relativePath",
+          "description": "Directory name under deployment.source_root. Defaults to the environment's key name."
+        },
+        "trigger": {
+          "$ref": "#/$defs/requiredTrigger",
+          "description": "Branch/tag patterns that trigger deployment to this dev environment."
+        }
+      }
+    },
+    "releaseEnvironment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Set to false to temporarily disable deployments to this environment."
+        },
+        "url": {
+          "$ref": "#/$defs/environmentUrl",
+          "default": "",
+          "description": "Optional URL displayed in the GitHub Actions deployment environment."
+        },
+        "source_dir": {
+          "$ref": "#/$defs/relativePath",
+          "description": "Directory name under deployment.source_root. Defaults to the environment name ('staging' or 'prod')."
+        }
+      }
+    }
+  }
+}

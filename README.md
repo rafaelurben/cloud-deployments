@@ -1,118 +1,10 @@
 # Cloud Deployments
 
-Reusable GitHub Actions workflows for Docker image publishing and Coolify deployment via centralized environment directories.
+Reusable GitHub Actions release pipeline for building/promoting Docker images and publishing rendered Coolify deployment directories to `projects/<project>/<environment>/`.
 
-## Repository layout
+## Quick Start
 
-- `.github/workflows/release.yml`: orchestrates builds, promotion, and deployments.
-- `.github/workflows/build-images.yml`: reusable image build/publish workflow.
-- `.github/workflows/promote-release.yml`: reusable image promotion workflow (SHA tag -> release tag).
-- `.github/workflows/deploy-environment.yml`: reusable rendering, validation, and publishing workflow.
-- `scripts/render-deployment.sh`: renders complete environment directories by replacing `@@IMAGE_VERSION@@`.
-- `scripts/validate-deployment.sh`: YAML + Compose validation and image reference checks.
-- `projects/`: central rendered deployment state consumed by Coolify.
-
-## Workflow architecture
-
-Application repositories should call `release.yml` from a push/tag workflow. This repository keeps deployment outputs under `projects/<project>/<environment>/`.
-
-### `release.yml` inputs
-
-- `project-name`
-- `registry-host`
-- `deployment-repository` (`owner/repository`)
-- `deployment-source-root` (default `deploy`)
-- `deployment-target-root` (default `projects`)
-- `compose-file` (default `docker-compose.yml`)
-- `images` (JSON image matrix)
-- `global-build-args-json` (optional JSON object)
-- `environments` (optional JSON object, default: `{"dev":{"url":"","enabled":true},"staging":{"url":"","enabled":true},"prod":{"url":"","enabled":true}}`)
-
-Secrets:
-
-- `REGISTRY_USERNAME`
-- `REGISTRY_PASSWORD`
-- `DEPLOYMENT_TOKEN`
-
-### Image matrix format
-
-```json
-[
-  {
-    "context": "./services/api",
-    "dockerfile": "./services/api/Dockerfile",
-    "suffix": "-api",
-    "target": "runtime",
-    "build_args": {
-      "NODE_ENV": "production"
-    },
-    "artifact_name": "api-build",
-    "artifact_path": "build"
-  }
-]
-```
-
-Image naming rule:
-
-`<registry-host>/<owner>/<repository><suffix>:<tag>`
-
-`<tag>` is the full commit SHA for main-branch publishes and the release version for promoted tags.
-
-## Build preparation and artifact transfer
-
-Use an application-specific workflow/job for preparation, then call `build-images.yml` (Approach A). Prepared artifacts can be uploaded and downloaded into each image context via `artifact_name` + `artifact_path` matrix fields.
-
-Approach B is also supported by preparing directories before calling the reusable workflow and setting `context` accordingly.
-
-Do not pass arbitrary shell commands via JSON inputs. Keep required artifacts inside Docker build contexts and ensure `.dockerignore` does not exclude them.
-
-## Deployment rendering and validation
-
-Rendering replaces `@@IMAGE_VERSION@@` in supported text files:
-
-- `.yml`, `.yaml`, `.json`, `.toml`, `.conf`, `.ini`, `.env`, `.properties`, `.sh`
-
-Validation checks:
-
-- YAML syntax for all YAML files.
-- Compose file existence.
-- `docker compose config --quiet --no-interpolate`.
-- No unresolved `@@IMAGE_VERSION@@` placeholders.
-- Expected image references present.
-
-`${VAR}` and default-style interpolation such as `${LOG_LEVEL:-info}` remain untouched.
-
-## Staging/prod flow
-
-For version tags (`v*`):
-
-1. Promote SHA images to release tag.
-2. Render/validate `deploy/staging/`, publish to `projects/<project>/staging/` (if enabled).
-3. Render/validate `deploy/prod/`, publish to `projects/<project>/prod/`.
-4. Publish jobs always declare `environment: <input-environment>` (for example `staging` and `prod`) and can set `environment.url` from `environments.<name>.url`.
-
-The workflow can confirm central repository updates, but cannot reliably prove Coolify runtime health without external integration.
-
-## Security and credentials
-
-- Registry auth: `REGISTRY_USERNAME` / `REGISTRY_PASSWORD` (caller repo secrets).
-- Central repository write: `DEPLOYMENT_TOKEN` with push permissions.
-- Do not store secrets in `projects/`.
-- Avoid build-arg secrets; prefer BuildKit secret mounts when needed.
-
-## Concurrency and publishing behavior
-
-- Release workflows use non-cancelling concurrency groups.
-- Deploy publishing uses per-project/per-environment concurrency groups (`cancel-in-progress: false`).
-- Only target environment directory is replaced; other projects/environments are preserved.
-- Commit happens only when directory content changes.
-
-## Manual redeploy and promote patterns
-
-- Manual redeploy: call `deploy-environment.yml` directly with an existing image version.
-- Manual promotion: call `promote-release.yml` with `release-version` and `commit-sha` to retag existing SHA images.
-
-## Suggested caller workflow (application repository)
+### Option 1: Inline `config`
 
 ```yaml
 name: Release
@@ -126,22 +18,178 @@ jobs:
   release:
     uses: rafaelurben/cloud-deployments/.github/workflows/release.yml@main
     with:
-      project-name: project1
-      registry-host: registry.example.com
-      deployment-repository: rafaelurben/cloud-deployments
-      deployment-source-root: deploy
-      deployment-target-root: projects
-      compose-file: docker-compose.yml
-      images: >-
-        [{"context":"./services/api","dockerfile":"./services/api/Dockerfile","suffix":"-api"}]
-      environments: >-
-        {"dev":{"url":"https://dev.example.com","enabled":true},"staging":{"url":"https://staging.example.com","enabled":true},"prod":{"url":"https://app.example.com","enabled":false}}
-    secrets:
-      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
-      REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
-      DEPLOYMENT_TOKEN: ${{ secrets.DEPLOYMENT_TOKEN }}
+      config: |
+        {
+          "images": [
+            { "context": "./backend", "suffix": "-backend" },
+            { "context": "./frontend", "suffix": "-frontend" }
+          ],
+          "environments": {
+            "dev": { "url": "https://dev.example.com" },
+            "staging": { "url": "https://staging.example.com" },
+            "prod": { "url": "https://app.example.com" }
+          }
+        }
+    secrets: inherit
 ```
 
-## PR validation recommendation
+### Option 2: `config-file` (with IDE autocompletion)
 
-Use a separate PR workflow in application repositories to run tests and optionally call rendering/validation paths without publishing images or deployment directories.
+Create a config file in your repository (for example `deploy/release.json`):
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/rafaelurben/cloud-deployments/main/schemas/release-config.schema.json",
+  "images": [
+    { "context": "." }
+  ],
+  "environments": {
+    "dev": { "url": "https://dev.example.com" },
+    "prod": { "url": "https://app.example.com" }
+  }
+}
+```
+
+Then reference it from `.github/workflows/release.yml`:
+
+```yaml
+jobs:
+  release:
+    uses: rafaelurben/cloud-deployments/.github/workflows/release.yml@main
+    with:
+      config-file: deploy/release.json
+    secrets: inherit
+```
+
+## Workflow Inputs & Secrets
+
+Provide **either** `config` or `config-file` (mutually exclusive):
+
+| Input | Type | Description |
+| --- | --- | --- |
+| `config` | string | Inline JSON release configuration. |
+| `config-file` | string | Relative path to a JSON config file in the caller repository. |
+
+Required secrets (pass explicitly or via `secrets: inherit`):
+
+- `REGISTRY_USERNAME`
+- `REGISTRY_PASSWORD`
+- `DEPLOYMENT_TOKEN` (write access to the deployment repository)
+
+## Configuration Reference
+
+Configurations are validated against [`schemas/release-config.schema.json`](schemas/release-config.schema.json). Unknown properties fail validation.
+
+### Full Example
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/rafaelurben/cloud-deployments/main/schemas/release-config.schema.json",
+  "project": "my-app",
+  "registry": "registry.cloud.rafaelurben.ch",
+  "deployment": {
+    "repository": "rafaelurben/cloud-deployments",
+    "source_root": "deploy",
+    "target_root": "projects",
+    "compose_file": "docker-compose.yml",
+    "text_extensions": [".yml", ".yaml", ".json", ".toml", ".conf", ".ini", ".env", ".properties", ".sh"]
+  },
+  "release": {
+    "strategy": "promote",
+    "trigger": {
+      "branches": [],
+      "tags": ["v*"]
+    }
+  },
+  "build_args": {
+    "APP_VERSION": "@@IMAGE_VERSION@@"
+  },
+  "images": [
+    {
+      "context": "./services/api",
+      "dockerfile": "./services/api/Dockerfile",
+      "suffix": "-api",
+      "target": "runtime",
+      "build_args": {
+        "NODE_ENV": "production"
+      },
+      "artifact": {
+        "name": "api-build",
+        "path": "build"
+      }
+    }
+  ],
+  "environments": {
+    "dev": {
+      "enabled": true,
+      "url": "https://dev.example.com",
+      "source_dir": "dev",
+      "trigger": {
+        "branches": ["main"]
+      }
+    },
+    "devs": {
+      "next": {
+        "enabled": true,
+        "url": "https://next.example.com",
+        "source_dir": "next",
+        "trigger": {
+          "branches": ["next", "feature/*"],
+          "tags": ["next-*"]
+        }
+      }
+    },
+    "staging": {
+      "enabled": true,
+      "url": "https://staging.example.com"
+    },
+    "prod": {
+      "enabled": true,
+      "url": "https://app.example.com"
+    }
+  }
+}
+```
+
+### Defaults & Behavior
+
+- **`project`**: Defaults to the caller repository name.
+- **`registry`**: Defaults to `registry.cloud.rafaelurben.ch` (no protocol).
+- **`deployment`**:
+  - `repository`: `rafaelurben/cloud-deployments`
+  - `source_root`: `deploy` (environment templates live in `<source_root>/<source_dir>/`)
+  - `target_root`: `projects` (published to `<target_root>/<project>/<environment>/`)
+  - `compose_file`: `docker-compose.yml`
+- **Image naming**: `<registry>/<owner>/<repo><suffix>:<image_version>`
+  - `context` defaults to `"."`; `dockerfile` defaults to `<context>/Dockerfile`.
+  - `<image_version>` is the commit SHA for branch pushes and the tag name for tag pushes.
+  - `artifact` downloads a GitHub Actions artifact uploaded by a prior job into `<context>/<path>`.
+- **`build_args`**: Top-level `build_args` merge with per-image `images[].build_args` (per-image wins). Values support placeholder substitution:
+  - `@@IMAGE_VERSION@@`
+  - `@@COMMIT_SHA@@`
+  - `@@REF_NAME@@`
+- **Environments (opt-in)**: Only environments declared under `environments` (with `enabled` defaulting to `true`) are deployed.
+  - **`dev`**: Defaults to `trigger: { "branches": ["main"] }`, `source_dir: "dev"`. Always rebuilds images.
+  - **`devs`**: Map of additional dev environments keyed by name (cannot be `dev`, `staging`, or `prod`). Each requires a `trigger` with at least one branch or tag pattern. `source_dir` defaults to the environment name. Always rebuilds images.
+  - **`staging` & `prod`**: Share `release.trigger` (default `tags: ["v*"]`). If `staging` is enabled, `prod` runs only after `staging` succeeds; if `staging` is omitted or disabled, `prod` runs directly.
+- **`release.strategy`** (applies to `staging`/`prod` tag releases):
+  - `"promote"` (default): Retags existing `<commit_sha>` images to `<tag_name>`.
+  - `"rebuild"`: Rebuilds images directly with `<tag_name>` (useful when baking `@@IMAGE_VERSION@@` into the container).
+- **Trigger patterns**: `branches` and `tags` support glob patterns (`*`, `**`, `?`) and leading `!` negations (for example `["v*", "!v*-*"]` to exclude prereleases). Remember to include matching branches/tags in your caller workflow's `on.push` filter as well.
+
+## Deployment Templates
+
+Place environment templates under `deploy/<environment>/` (or a custom `source_dir`) in your application repository. Use `@@IMAGE_VERSION@@` where the image tag should be injected:
+
+```yaml
+services:
+  app:
+    image: registry.cloud.rafaelurben.ch/owner/repo:@@IMAGE_VERSION@@
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+```
+
+- `@@IMAGE_VERSION@@` is replaced in all configured `text_extensions`.
+- Runtime `${VAR}` / `${VAR:-default}` interpolations for Coolify remain untouched.
+- Rendered directories are validated with YAML parsing, `docker compose config`, placeholder checks, and expected image reference checks before publishing.
+- Each environment's publish job uses the matching GitHub Actions `environment` name (so you can configure deployment approvals/protections per environment in GitHub).

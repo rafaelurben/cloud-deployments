@@ -19,6 +19,10 @@ on:
         required: false
         type: string
         default: deploy
+      deployment-source-dir:
+        required: false
+        type: string
+        default: ""
       deployment-target-root:
         required: false
         type: string
@@ -30,23 +34,23 @@ on:
       source-repository:
         required: false
         type: string
-        default: ''
+        default: ""
       source-ref:
         required: false
         type: string
-        default: ''
+        default: ""
       environment-url:
         required: false
         type: string
-        default: ''
+        default: ""
       expected-images-json:
         required: false
         type: string
-        default: '[]'
+        default: "[]"
       text-extensions:
         required: false
         type: string
-        default: '.yml,.yaml,.json,.toml,.conf,.ini,.env,.properties,.sh'
+        default: ".yml,.yaml,.json,.toml,.conf,.ini,.env,.properties,.sh"
     secrets:
       DEPLOYMENT_TOKEN:
         required: true
@@ -72,8 +76,8 @@ jobs:
             echo "Invalid environment" >&2
             exit 1
           fi
-          for path_part in "${{ inputs.deployment-source-root }}" "${{ inputs.deployment-target-root }}" "${{ inputs.compose-file }}"; do
-            if [[ "$path_part" == /* || "$path_part" == *".."* ]]; then
+          for path_part in "${{ inputs.deployment-source-root }}" "${{ inputs.deployment-source-dir }}" "${{ inputs.deployment-target-root }}" "${{ inputs.compose-file }}"; do
+            if [[ -n "$path_part" && ( "$path_part" == /* || "$path_part" == *".."* ) ]]; then
               echo "Invalid path input: $path_part" >&2
               exit 1
             fi
@@ -85,7 +89,7 @@ jobs:
           repository: rafaelurben/cloud-deployments
           path: workflow-repo
 
-      - name: Resolve source repository and ref
+      - name: Resolve source repository, ref, and directory
         id: source
         run: |
           set -euo pipefail
@@ -97,9 +101,14 @@ jobs:
           if [[ -z "$source_ref" ]]; then
             source_ref="${{ github.sha }}"
           fi
+          source_dir="${{ inputs.deployment-source-dir }}"
+          if [[ -z "$source_dir" ]]; then
+            source_dir="${{ inputs.environment }}"
+          fi
           {
             echo "repo=$source_repo"
             echo "ref=$source_ref"
+            echo "source_dir=$source_dir"
           } >> "$GITHUB_OUTPUT"
 
       - name: Checkout source repository
@@ -116,16 +125,16 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p rendered
-          workflow-repo/scripts/render-deployment.sh \
-            --source-dir "source-repo/${{ inputs.deployment-source-root }}/${{ inputs.environment }}" \
+          workflow-repo/pipeline/scripts/render-deployment.sh \
+            --source-dir "source-repo/${{ inputs.deployment-source-root }}/${{ steps.source.outputs.source_dir }}" \
             --target-dir rendered \
             --image-version "${{ inputs.image-version }}" \
-            --extensions "${{ inputs.text-extensions }}"
+            --extensions "${{ inputs.text_extensions }}"
 
       - name: Validate rendered deployment directory
         run: |
           set -euo pipefail
-          workflow-repo/scripts/validate-deployment.sh \
+          workflow-repo/pipeline/scripts/validate-deployment.sh \
             --directory rendered \
             --compose-file "${{ inputs.compose-file }}" \
             --image-version "${{ inputs.image-version }}" \
