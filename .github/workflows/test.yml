@@ -1,0 +1,36 @@
+name: Test pipeline
+
+on:
+  push:
+    paths:
+      - '.github/workflows/**'
+      - 'pipeline/**'
+      - 'schemas/**'
+  pull_request:
+    paths:
+      - '.github/workflows/**'
+      - 'pipeline/**'
+      - 'schemas/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Python test dependencies
+        run: pip3 install --disable-pip-version-check jsonschema pyyaml
+
+      - name: Validate workflows and JSON Schema
+        run: python3 pipeline/tests/validate_workflows.py
+
+      - name: Run schema and planner unit tests
+        run: python3 -m unittest discover -s pipeline/tests -p "test_*.py" -v
+
+      - name: Run deployment script tests
+        run: bash pipeline/tests/test_scripts.sh

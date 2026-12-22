@@ -6,120 +6,39 @@ on:
       registry-host:
         required: true
         type: string
-      images:
+      build-matrix-json:
         required: true
         type: string
-      commit-sha:
-        required: true
-        type: string
-      global-build-args-json:
+      source-repository:
         required: false
         type: string
-        default: '{}'
+        default: ""
+      source-ref:
+        required: false
+        type: string
+        default: ""
     secrets:
       REGISTRY_USERNAME:
         required: true
       REGISTRY_PASSWORD:
         required: true
-    outputs:
-      image-repositories-json:
-        description: Expected image repositories
-        value: ${{ jobs.plan.outputs.image_repositories_json }}
-      image-references-json:
-        description: Expected image references with SHA tag
-        value: ${{ jobs.plan.outputs.image_references_json }}
-      image-tag:
-        description: Published image tag
-        value: ${{ inputs.commit-sha }}
 
 permissions:
   contents: read
 
 jobs:
-  plan:
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-      image_repositories_json: ${{ steps.plan.outputs.image_repositories_json }}
-      image_references_json: ${{ steps.plan.outputs.image_references_json }}
-    steps:
-      - name: Validate image matrix and build plan
-        id: plan
-        env:
-          IMAGES_JSON: ${{ inputs.images }}
-          GLOBAL_BUILD_ARGS_JSON: ${{ inputs.global-build-args-json }}
-          REGISTRY_HOST: ${{ inputs.registry-host }}
-          REPOSITORY: ${{ github.repository }}
-          COMMIT_SHA: ${{ inputs.commit-sha }}
-        run: |
-          set -euo pipefail
-
-          if ! jq -e 'type == "array"' >/dev/null <<<"$IMAGES_JSON"; then
-            echo "images input must be a JSON array" >&2
-            exit 1
-          fi
-
-          if ! jq -e 'type == "object"' >/dev/null <<<"$GLOBAL_BUILD_ARGS_JSON"; then
-            echo "global-build-args-json must be a JSON object" >&2
-            exit 1
-          fi
-
-          owner="${REPOSITORY%%/*}"
-          repo="${REPOSITORY##*/}"
-          owner="$(echo "$owner" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g')"
-          repo="$(echo "$repo" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g')"
-
-          matrix=$(jq -c \
-            --arg registry "$REGISTRY_HOST" \
-            --arg owner "$owner" \
-            --arg repo "$repo" \
-            --argjson global_args "$GLOBAL_BUILD_ARGS_JSON" \
-            '
-              map(
-                if (.context|type != "string") or (.dockerfile|type != "string") then
-                  error("Each image needs string context and dockerfile")
-                else . end
-                | .suffix = (.suffix // "")
-                | if (.suffix|test("^(-[a-z0-9]+([._-][a-z0-9]+)*)?$")|not) then
-                    error("Invalid suffix: \(.suffix)")
-                  else . end
-                | if ((.context|startswith("/") or contains("../"))) then
-                    error("Invalid context path")
-                  else . end
-                | if ((.dockerfile|startswith("/") or contains("../"))) then
-                    error("Invalid dockerfile path")
-                  else . end
-                | .target = (.target // "")
-                | .build_args = ($global_args + (.build_args // {}))
-                | .artifact_name = (.artifact_name // "")
-                | .artifact_path = (.artifact_path // "")
-                | if (.artifact_path != "" and (.artifact_path|startswith("/") or contains("../"))) then
-                    error("Invalid artifact_path")
-                  else . end
-                | .image_repository = ($registry + "/" + $owner + "/" + $repo + .suffix)
-                | .image_reference = (.image_repository + ":" + $ENV.COMMIT_SHA)
-              )
-            ' <<<"$IMAGES_JSON")
-
-          repos=$(jq -c 'map(.image_repository)' <<<"$matrix")
-          refs=$(jq -c 'map(.image_reference)' <<<"$matrix")
-
-          {
-            echo "matrix=$matrix"
-            echo "image_repositories_json=$repos"
-            echo "image_references_json=$refs"
-          } >> "$GITHUB_OUTPUT"
-
   build:
     runs-on: ubuntu-latest
-    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        image: ${{ fromJson(needs.plan.outputs.matrix) }}
+        image: ${{ fromJson(inputs.build-matrix-json) }}
     steps:
       - name: Checkout source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.source-repository || github.repository }}
+          ref: ${{ inputs.source-ref || github.sha }}
 
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -136,7 +55,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ matrix.image.artifact_name }}
-          path: ${{ matrix.image.context }}/${{ matrix.image.artifact_path }}
+          path: ${{ matrix.image.artifact_download_path || matrix.image.context }}
 
       - name: Verify build inputs
         run: |
@@ -144,7 +63,7 @@ jobs:
           test -d "${{ matrix.image.context }}"
           test -f "${{ matrix.image.dockerfile }}"
 
-      - name: Build metadata
+      - name: Format build arguments
         id: meta
         env:
           BUILD_ARGS_JSON: ${{ toJson(matrix.image.build_args) }}
