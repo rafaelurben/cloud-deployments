@@ -8,6 +8,7 @@ Internal documentation for maintaining and testing the `cloud-deployments` reusa
 - `../.github/workflows/build-images.yml`: Reusable Docker build/push workflow consuming the pre-resolved `build-matrix-json` from `validate_plan`.
 - `../.github/workflows/promote-release.yml`: Reusable image promotion workflow (retags `<image>:<commit-sha>` to `<image>:<release-version>`).
 - `../.github/workflows/deploy-environment.yml`: Reusable render, validate, and git-publish workflow for a single environment directory.
+- `../.github/workflows/test.yml`: CI workflow running workflow validation, schema/planner unit tests, and script tests on changes to `.github/workflows/`, `pipeline/`, or `schemas/`.
 - `../schemas/release-config.schema.json`: Draft 2020-12 JSON Schema for the `config` input and config files.
 - `scripts/validate-and-plan.py`: Validates config JSON via `jsonschema` and outputs the complete execution plan so downstream jobs never read `github.*` directly.
 - `scripts/render-deployment.sh`: Copies an environment directory and substitutes `@@IMAGE_VERSION@@` in configured text file extensions.
