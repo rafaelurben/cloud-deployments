@@ -129,7 +129,7 @@ jobs:
             --source-dir "source-repo/${{ inputs.deployment-source-root }}/${{ steps.source.outputs.source_dir }}" \
             --target-dir rendered \
             --image-version "${{ inputs.image-version }}" \
-            --extensions "${{ inputs.text_extensions }}"
+            --extensions "${{ inputs.text-extensions }}"
 
       - name: Validate rendered deployment directory
         run: |
