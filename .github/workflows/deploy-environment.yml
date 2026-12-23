@@ -190,7 +190,7 @@ jobs:
           git add "$TARGET_DIR"
           if git diff --cached --quiet; then
             echo "No deployment changes to commit"
-            exit 0
+            exit 1
           fi
 
           git commit -m "deploy(${{ inputs.project-name }}/${{ inputs.environment }}): ${{ inputs.image-version }} from ${{ needs.render_validate.outputs.source_sha }}"
