@@ -18,7 +18,9 @@ on:
         required: true
       REGISTRY_PASSWORD:
         required: true
-      DEPLOYMENT_TOKEN:
+      DEPLOYMENT_APP_CLIENT_ID:
+        required: true
+      DEPLOYMENT_APP_PRIVATE_KEY:
         required: true
 
 concurrency:
@@ -165,7 +167,8 @@ jobs:
       environment-url: ${{ matrix.env.url }}
       text-extensions: ${{ needs.validate_plan.outputs.text_extensions }}
     secrets:
-      DEPLOYMENT_TOKEN: ${{ secrets.DEPLOYMENT_TOKEN }}
+      DEPLOYMENT_APP_CLIENT_ID: ${{ secrets.DEPLOYMENT_APP_CLIENT_ID }}
+      DEPLOYMENT_APP_PRIVATE_KEY: ${{ secrets.DEPLOYMENT_APP_PRIVATE_KEY }}
 
   deploy_staging:
     needs:
@@ -198,7 +201,8 @@ jobs:
       environment-url: ${{ needs.validate_plan.outputs.staging_url }}
       text-extensions: ${{ needs.validate_plan.outputs.text_extensions }}
     secrets:
-      DEPLOYMENT_TOKEN: ${{ secrets.DEPLOYMENT_TOKEN }}
+      DEPLOYMENT_APP_CLIENT_ID: ${{ secrets.DEPLOYMENT_APP_CLIENT_ID }}
+      DEPLOYMENT_APP_PRIVATE_KEY: ${{ secrets.DEPLOYMENT_APP_PRIVATE_KEY }}
 
   deploy_prod:
     needs:
@@ -236,4 +240,5 @@ jobs:
       environment-url: ${{ needs.validate_plan.outputs.prod_url }}
       text-extensions: ${{ needs.validate_plan.outputs.text_extensions }}
     secrets:
-      DEPLOYMENT_TOKEN: ${{ secrets.DEPLOYMENT_TOKEN }}
+      DEPLOYMENT_APP_CLIENT_ID: ${{ secrets.DEPLOYMENT_APP_CLIENT_ID }}
+      DEPLOYMENT_APP_PRIVATE_KEY: ${{ secrets.DEPLOYMENT_APP_PRIVATE_KEY }}

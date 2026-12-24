@@ -74,7 +74,8 @@ Required secrets (pass explicitly or via `secrets: inherit`):
 
 - `REGISTRY_USERNAME`
 - `REGISTRY_PASSWORD`
-- `DEPLOYMENT_TOKEN` (write access to the deployment repository)
+- `DEPLOYMENT_APP_CLIENT_ID` (GitHub App Client ID; can be passed from a secret or `vars.*` variable)
+- `DEPLOYMENT_APP_PRIVATE_KEY` (GitHub App private key with `Contents: Read and write` installed on the deployment repository)
 
 ## Configuration Reference
 

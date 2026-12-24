@@ -52,7 +52,9 @@ on:
         type: string
         default: ".yml,.yaml,.json,.toml,.conf,.ini,.env,.properties,.sh"
     secrets:
-      DEPLOYMENT_TOKEN:
+      DEPLOYMENT_APP_CLIENT_ID:
+        required: true
+      DEPLOYMENT_APP_PRIVATE_KEY:
         required: true
 
 permissions:
@@ -164,11 +166,38 @@ jobs:
       group: deploy-${{ inputs.deployment-repository }}-${{ inputs.project-name }}-${{ inputs.environment }}
       cancel-in-progress: false
     steps:
+      - name: Parse deployment repository
+        id: deploy_repo
+        env:
+          DEPLOYMENT_REPOSITORY: ${{ inputs.deployment-repository }}
+        run: |
+          set -euo pipefail
+          if [[ "$DEPLOYMENT_REPOSITORY" != */* ]]; then
+            echo "Invalid deployment-repository (expected owner/repo): $DEPLOYMENT_REPOSITORY" >&2
+            exit 1
+          fi
+          owner="${DEPLOYMENT_REPOSITORY%%/*}"
+          repo="${DEPLOYMENT_REPOSITORY#*/}"
+          {
+            echo "owner=$owner"
+            echo "repo=$repo"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Generate deployment GitHub App token
+        id: app_token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.DEPLOYMENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DEPLOYMENT_APP_PRIVATE_KEY }}
+          owner: ${{ steps.deploy_repo.outputs.owner }}
+          repositories: ${{ steps.deploy_repo.outputs.repo }}
+          permission-contents: write
+
       - name: Checkout deployment repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.deployment-repository }}
-          token: ${{ secrets.DEPLOYMENT_TOKEN }}
+          token: ${{ steps.app_token.outputs.token }}
           fetch-depth: 0
 
       - name: Download rendered directory
@@ -179,14 +208,17 @@ jobs:
 
       - name: Publish environment
         env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          APP_SLUG: ${{ steps.app_token.outputs.app-slug }}
           TARGET_DIR: ${{ inputs.deployment-target-root }}/${{ inputs.project-name }}/${{ inputs.environment }}
         run: |
           set -euo pipefail
           mkdir -p "$TARGET_DIR"
           rsync -a --delete rendered/ "$TARGET_DIR"/
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          APP_USER_ID="$(gh api "/users/${APP_SLUG}[bot]" --jq .id)"
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${APP_USER_ID}+${APP_SLUG}[bot]@users.noreply.github.com"
           git add "$TARGET_DIR"
           if git diff --cached --quiet; then
             echo "No deployment changes to commit"
