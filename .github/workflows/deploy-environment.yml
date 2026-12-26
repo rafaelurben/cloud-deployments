@@ -214,7 +214,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$TARGET_DIR"
-          rsync -a --delete rendered/ "$TARGET_DIR"/
+          rsync -a --checksum --delete rendered/ "$TARGET_DIR"/
 
           APP_USER_ID="$(gh api "/users/${APP_SLUG}[bot]" --jq .id)"
           git config user.name "${APP_SLUG}[bot]"
