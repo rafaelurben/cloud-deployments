@@ -16,7 +16,7 @@ services:
       retries: 5
 
   backend:
-    image: registry.cloud.rafaelurben.ch/rafaelurben/sheetmusic-learner-backend:f5384dd48cc6b66ebc0cbec1997da58541228ef9
+    image: registry.cloud.rafaelurben.ch/rafaelurben/sheetmusic-learner-backend:e3a6fa972632417540d0ab6878600d7eaf8e5694
     restart: unless-stopped
     depends_on:
       postgresdb:
@@ -40,7 +40,7 @@ services:
       retries: 5
 
   frontend:
-    image: registry.cloud.rafaelurben.ch/rafaelurben/sheetmusic-learner-frontend:f5384dd48cc6b66ebc0cbec1997da58541228ef9
+    image: registry.cloud.rafaelurben.ch/rafaelurben/sheetmusic-learner-frontend:e3a6fa972632417540d0ab6878600d7eaf8e5694
     restart: unless-stopped
     depends_on:
       backend:
